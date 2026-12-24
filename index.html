@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sentra check</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14181d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<style>
+:root{color-scheme:dark;--bg:#14181d;--panel:#1f252c;--line:#39424d;--ink:#f4f6f8;--dim:#b3bdc8;--main:#ff8a5c;--bad:#ffb3ab;--badbg:#4a1f1c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0 auto;max-width:640px;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,Roboto,sans-serif;padding:16px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));display:grid;gap:16px;font-variant-numeric:tabular-nums}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 6px}p{margin:0}
+.dim{color:var(--dim)}[hidden]{display:none!important}
+button{font:inherit;font-weight:600;min-height:52px;padding:10px 18px;border:0;border-radius:12px;background:var(--main);color:#2a0f04;cursor:pointer}
+button.quiet{background:var(--line);color:var(--ink)}button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#start{display:grid;gap:12px}#start button{min-height:64px;font-size:19px}
+#say{font-size:20px;font-weight:600}#say.err{background:var(--badbg);color:var(--bad);border-radius:12px;padding:12px 14px}
+#practice{background:var(--main);color:#2a0f04;font-weight:700;border-radius:12px;padding:10px 14px}
+#live{display:grid;grid-template-columns:1fr 1fr;gap:12px 20px;margin:0}#live div{border-top:1px solid var(--line);padding-top:8px}#live dt{color:var(--dim);font-size:15px}#live dd{margin:0;font-size:30px;font-weight:600;line-height:1.2}
+#report{display:grid;gap:18px}#report ul,#saved ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+#report li.bad{background:var(--badbg);color:var(--bad);border-radius:10px;padding:8px 12px}
+#saved li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:10px}#saved li span{flex:1 1 100%}
+</style>
+</head>
+<body>
+<h1>Sentra check</h1>
+<p id="practice" hidden>Practice run with made-up numbers. Not a real car.</p>
+<p id="say" role="status">Plug the cable into the car and this phone.</p>
+<section id="start">
+<button id="b-check">Run the parked check</button><p class="dim">Ignition on, engine off. About five minutes, and it tells you when to start the engine.</p>
+<button id="b-drive">Record a drive</button><p class="dim">Start it while parked with the engine running. Don't use the phone while driving.</p>
+</section>
+<dl id="live" hidden></dl>
+<button id="stop" class="quiet" hidden>Stop</button>
+<section id="report" hidden></section>
+<section id="saved" hidden><h2>Saved on this phone</h2><ul></ul></section>
+<p class="dim">This page only reads from the car. It can't clear codes or change anything. Results stay on this phone until you share them, and shared files include the car's VIN.</p>
+<script type="module">
+import{Sentra,Stop}from"./sentra.js";import{connect}from"./usb.js";
+const $=id=>document.getElementById(id),el=(t,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;return e};
+const practice=new URLSearchParams(location.search).get('practice');$('practice').hidden=!practice;
+const say=(t,err)=>{$('say').textContent=t;$('say').className=err?'err':''};
+const SHOW=[[13,'Speed',v=>Math.round(v*.621371)+' mph'],[12,'Engine',v=>(Math.round(v/10)*10).toLocaleString()+' rpm'],[5,'Coolant',v=>Math.round(v*9/5+32)+' °F'],[66,'12V system',v=>v.toFixed(1)+' V']];
+$('live').replaceChildren(...SHOW.map(([p,n])=>{const d=el('div');d.append(el('dt',n),Object.assign(el('dd','–'),{id:'v'+p}));return d}));
+const live=now=>{for(const[p,,f]of SHOW)if(p in now)$('v'+p).textContent=f(now[p])};
+// Everything is kept in this browser's own storage, added to every 2 seconds so a crash loses almost nothing
+const db=new Promise((ok,no)=>{const r=indexedDB.open('sentra',1);r.onupgradeneeded=()=>r.result.createObjectStore('chunks',{autoIncrement:true}).createIndex('run','run');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const store=async m=>(await db).transaction('chunks',m).objectStore('chunks'),done=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+let pend='',name=null;
+const flush=async()=>{if(pend&&name){const text=pend;pend='';await done((await store('readwrite')).add({run:name,text}))}};
+setInterval(()=>flush().catch(()=>{}),2000);
+async function list(){
+  const seen=new Map();for(const c of await done((await store('readonly')).getAll()))seen.set(c.run,(seen.get(c.run)||0)+c.text.length);
+  $('saved').hidden=!seen.size;$('saved').querySelector('ul').replaceChildren(...[...seen].reverse().map(([run,size])=>{
+    const li=el('li'),share=el('button','Share'),del=el('button','Delete'),[when,kind]=run.split('|');del.className='quiet';
+    const label=(kind==='drive'?'Drive':'Parked check')+', '+new Date(+when).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+    share.onclick=async()=>{const rows=await done((await store('readonly')).index('run').getAll(run)),f=new File(rows.map(r=>r.text),`sentra-${kind}-${new Date(+when).toISOString().slice(0,16).replace(/\D/g,'')}.txt`,{type:'text/plain'});
+      if(navigator.canShare?.({files:[f]}))try{return await navigator.share({files:[f],title:'Sentra '+kind})}catch(e){if(e.name==='AbortError')return}
+      const a=el('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4)};
+    del.onclick=async()=>{if(!confirm('Delete this from the phone?'))return;const st=await store('readwrite');for(const k of await done(st.index('run').getAllKeys(run)))st.delete(k);list()};
+    li.append(el('span',`${label}, ${size<1e5?Math.ceil(size/1024)+' KB':(size/1048576).toFixed(1)+' MB'}`),share,del);return li}));
+}
+let lock,car=null;const awake=async()=>{try{if(car&&document.visibilityState==='visible')lock=await navigator.wakeLock?.request('screen')}catch{}};document.addEventListener('visibilitychange',awake);
+async function go(kind){
+  if(car)return;let port;
+  try{
+    if(practice){const{SimPort}=await import('./sim.js');port=new SimPort(practice);port.delay=15}else port=await connect(true);
+    if(!port)return;
+    $('start').hidden=$('report').hidden=true;$('live').hidden=$('stop').hidden=false;$('stop').disabled=false;
+    if(!practice)name=Date.now()+'|'+kind;
+    car=new Sentra(port,{say,live,record:l=>{if(!practice)pend+=l},...(practice?{idleMs:4000}:{})});awake();
+    const parts=await car[kind]();
+    $('report').replaceChildren(...parts.map(p=>{const s=el('div'),ul=el('ul');ul.append(...p.lines.map(l=>{const li=el('li',l.text);if(l.bad)li.className='bad';return li}));s.append(el('h2',p.title),ul);return s}));
+    $('report').hidden=false;if(!practice)pend+='\n'+parts.map(p=>p.title.toUpperCase()+'\n'+p.lines.map(l=>'  '+l.text).join('\n')).join('\n\n')+'\n';
+    say(kind==='drive'?'Drive saved.':parts.some(p=>p.lines.some(l=>l.bad))?'Check finished. See the marked lines.':'Check finished. Nothing stood out.');
+  }catch(e){
+    const m=e.message||String(e);
+    say(e instanceof Stop?m:/no device selected|no port selected/i.test(m)?'No cable was chosen. Check both plugs, then try again.':/unplug|disconnect|lost|closed/i.test(m)?'The cable was unplugged. What was read so far is saved. Plug it in and try again.':/claim|access|open/i.test(m)?'Another app or tab is using the cable. Close it, replug the cable and try again. ('+m+')':m,true);
+  }finally{
+    if(car)await car.finish();car=null;await flush().catch(()=>{});name=null;await port?.close?.();lock?.release?.().catch(()=>{});
+    $('live').hidden=$('stop').hidden=true;$('start').hidden=false;list().catch(()=>{});
+  }
+}
+$('b-check').onclick=()=>go('check');$('b-drive').onclick=()=>go('drive');
+$('stop').onclick=()=>{if(car){car.stopped=true;$('stop').disabled=true;say('Stopping.')}};
+list().catch(()=>{});navigator.storage?.persist?.();navigator.serviceWorker?.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>

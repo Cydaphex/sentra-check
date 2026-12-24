@@ -1,0 +1,48 @@
+// Practice car for tests and ?practice=... in the address. All values are made up. Never touches a cable.
+const FORBIDDEN = /^(04|14.*|08.*|1[01].*|2[7EF].*|3.*|ATZ|ATPP.*|ATMA|STP.*|ATSHD.*|222.*)$/, sleep = ms => new Promise(r => setTimeout(r, ms));
+const hx = b => b.map(x => x.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+function frames(id, d) {
+  if (d.length < 8) return [`${id} ${hx([d.length, ...d])}`];
+  const out = [`${id} ${hx([0x10 | d.length >> 8, d.length & 255, ...d.slice(0, 6)])}`];
+  for (let i = 6, k = 1; i < d.length; i += 7, k++) out.push(`${id} ${hx([0x20 | k & 15, ...[...d.slice(i, i + 7), 0, 0, 0, 0, 0, 0, 0].slice(0, 7)])}`);
+  return out;
+}
+const LIVE = { 1: [0, 7, 0x65, 0], 4: [60], 5: [128], 6: [130], 7: [131], 11: [34], 12: [0x0A, 0xF0], 13: [0], 14: [140], 15: [60], 16: [0, 210], 17: [40], 33: [0, 0], 47: [128], 48: [200], 49: [0x20, 0], 66: [0x36, 0xB0], 68: [0x80, 0], 73: [38] };
+const bitmap = base => { const b = [0, 0, 0, 0]; for (const p of [...Object.keys(LIVE).map(Number), 0x20, 0x40]) { const i = p - base - 1; if (i >= 0 && i < 32) b[i >> 3] |= 0x80 >> i % 8; } return b; };
+export class SimPort {
+  constructor(kind) { Object.assign(this, { kind, text: '', header: '7DF', sent: [], rpm: 0, delay: 0 }); }
+  clear() { this.text = ''; } async close() {} async until() { await sleep(this.delay); return this.text; }
+  async write(s) {
+    const c = s.trim(); if (!c) return;
+    if (FORBIDDEN.test(c)) throw new Error('FORBIDDEN COMMAND REACHED THE CAR: ' + c);
+    this.sent.push(c); if (this.kind === 'unplug' && this.sent.length > 40) throw new Error('unplugged');
+    this.text = this.reply(c).join('\r') + '\r\r>';
+  }
+  reply(c) {
+    if (c.startsWith('ATSH')) { this.header = c.slice(4); return ['OK']; }
+    if (c === 'ATD') { this.header = '7DF'; return ['OK']; }
+    if (c === 'ATRV') return ['12.3V']; if (/^(AT|ST)/.test(c)) return ['OK'];
+    if (this.kind === 'off') return ['SEARCHING...', 'UNABLE TO CONNECT'];
+    if (this.kind === 'honda') return ['18 DA F1 11 06 41 00 BE 3F A8 13'];
+    const d = c.match(/../g).map(x => parseInt(x, 16)), out = [];
+    if (this.header !== '7E0') { const a = this.cvt(c, d); if (a) out.push(...frames('7E9', a)); }
+    if (this.header !== '7E1') { const a = this.engine(d); if (a) out.push(...frames('7E8', a)); }
+    return out.length ? out : ['NO DATA'];
+  }
+  cvt(c, d) {
+    if (c === '0100') return [0x41, 0, 0x80, 0, 0, 0]; if (['03', '07', '0A'].includes(c)) return [d[0] + 0x40, 0];
+    if (this.header !== '7E1') return null; if (this.kind === 'noread') return [0x7F, d[0], 0x11];
+    if (c === '1902FF') return [0x59, 2, 0xFF, 7, 0x10, 0, 0x50, ...(this.kind === 'judder' ? [0x17, 0xF1, 0, 0x2F] : [])];
+    if (c === '2101') { const v = Array(24).fill(0); v[7] = 2; v[8] = 188; v[19] = v[20] = 125; return [0x61, 1, ...v]; }
+    if (c === '22110C') return [0x62, 0x11, 0x0C, 110];
+    return [0x7F, d[0], 0x12];
+  }
+  engine([s, p]) {
+    if ([3, 7, 10].includes(s)) return [s + 0x40, 0];
+    if (s === 1) { if (p % 32 === 0) return p <= 0x40 ? [0x41, p, ...bitmap(p)] : null; if (p === 12 && ++this.rpm < 3) return [0x41, 12, 0, 0]; return LIVE[p] ? [0x41, p, ...LIVE[p]] : null; }
+    if (s === 2) return p === 0 ? [0x42, 0, 0, 0x40, 0, 0, 0] : p === 2 ? [0x42, 2, 0, 0, 0] : null;
+    if (s === 9) return p === 0 ? [0x49, 0, 0x40, 0, 0, 0] : p === 2 ? [0x49, 2, 1, ...[...'3N1SIMULATED00000'].map(x => x.charCodeAt())] : null;
+    if (s === 6) return p === 0 ? [0x46, 0, 0x80, 0, 0, 0] : p === 1 ? [0x46, 1, 0x81, 0x0B, 0, 100, 0, 0, 0, 200] : null;
+    return [0x7F, s, 0x11];
+  }
+}
