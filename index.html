@@ -32,6 +32,7 @@ button.quiet{background:var(--line);color:var(--ink)}button:focus-visible{outlin
 <button id="b-check">Run the parked check</button><p class="dim">Ignition on, engine off. About five minutes, and it tells you when to start the engine.</p>
 <button id="b-drive">Record a drive</button><p class="dim">Start it while parked with the engine running. Don't use the phone while driving.</p>
 <button id="b-listen">Record everything</button><p class="dim">Saves every message the car sends by itself, and asks it nothing. Start it while parked with the ignition on. You can leave it running for a drive. Keep this page open and the screen on.</p>
+<button id="b-sweep">Read everything, parked</button><p class="dim">Asks every computer it can find for every value it will share. Engine running, in Park, outdoors. Allow up to half an hour. It stops if the car moves.</p>
 </section>
 <dl id="live" hidden></dl>
 <dl id="heard" hidden></dl>
@@ -51,7 +52,7 @@ const HEARD=[['time','Time'],['messages','Messages'],['ids','Different kinds'],[
 $('heard').replaceChildren(...HEARD.map(([k,n])=>{const d=el('div');d.append(el('dt',n),Object.assign(el('dd','–'),{id:'h-'+k}));return d}));
 const heard=h=>{const t=Math.floor(h.seconds);$('h-time').textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0');for(const k of['messages','ids','overflows'])$('h-'+k).textContent=h[k].toLocaleString();
   const m=$('stop').disabled?'':h.hearing?'Recording. Tap Stop when you are parked and done.':'Nothing heard. Turn the ignition on.';if(m&&m!==$('say').textContent)say(m)};
-const NAMES={check:'Parked check',drive:'Drive',listen:'Everything'};
+const NAMES={check:'Parked check',drive:'Drive',listen:'Record everything',sweep:'Read everything'};
 // Everything is kept in this browser's own storage, added to every 2 seconds so a crash loses almost nothing
 const db=new Promise((ok,no)=>{const r=indexedDB.open('sentra',1);r.onupgradeneeded=()=>r.result.createObjectStore('chunks',{autoIncrement:true}).createIndex('run','run');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
 const store=async m=>(await db).transaction('chunks',m).objectStore('chunks'),done=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
@@ -74,7 +75,7 @@ let lock,car=null;const awake=async()=>{try{if(car&&document.visibilityState==='
 async function go(kind){
   if(car)return;let port;
   try{
-    if(practice){const{SimPort}=await import('./sim.js');port=new SimPort(practice);port.delay=15}else port=await connect(true);
+    if(practice){const{SimPort}=await import('./sim.js');port=new SimPort(practice);port.delay=kind==='sweep'?1:15}else port=await connect(true);
     if(!port)return;
     const raw=kind==='listen';$('start').hidden=$('report').hidden=true;$(raw?'heard':'live').hidden=$('stop').hidden=false;$('stop').disabled=false;
     await sync(port);if(!practice)name=Date.now()+'|'+kind;
@@ -82,7 +83,7 @@ async function go(kind){
     const parts=await car[kind]();
     $('report').replaceChildren(...parts.map(p=>{const s=el('div'),ul=el('ul');ul.append(...p.lines.map(l=>{const li=el('li',l.text);if(l.bad)li.className='bad';return li}));s.append(el('h2',p.title),ul);return s}));
     $('report').hidden=false;if(!practice)pend+='\n'+parts.map(p=>p.title.toUpperCase()+'\n'+p.lines.map(l=>'  '+l.text).join('\n')).join('\n\n')+'\n';
-    say(raw?'Recording finished.':kind==='drive'?'Drive saved.':parts.some(p=>p.lines.some(l=>l.bad))?'Check finished. See the marked lines.':'Check finished. Nothing stood out.');
+    say(raw?'Recording finished.':kind==='sweep'?'Finished reading.':kind==='drive'?'Drive saved.':parts.some(p=>p.lines.some(l=>l.bad))?'Check finished. See the marked lines.':'Check finished. Nothing stood out.');
   }catch(e){
     const m=e.message||String(e);
     say(e instanceof Stop?m:/no device selected|no port selected/i.test(m)?'No cable was chosen. Check both plugs, then try again.':/unplug|disconnect|lost|closed/i.test(m)?'The cable was unplugged. What was read so far is saved. Plug it in and try again.':/claim|access|open/i.test(m)?'Another app or tab is using the cable. Close it, replug the cable and try again. ('+m+')':m,true);
@@ -92,6 +93,7 @@ async function go(kind){
   }
 }
 $('b-check').onclick=()=>go('check');$('b-drive').onclick=()=>go('drive');$('b-listen').onclick=()=>go('listen');
+$('b-sweep').onclick=()=>go('sweep');
 $('stop').onclick=()=>{if(car){car.stopped=true;$('stop').disabled=true;say('Stopping.')}};
 list().catch(()=>{});navigator.storage?.persist?.();navigator.serviceWorker?.register('sw.js').catch(()=>{});
 </script>

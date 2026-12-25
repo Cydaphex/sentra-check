@@ -1,6 +1,6 @@
 // node test.mjs: read-only list, decoding, practice runs, and the USB driver through a stand-in chip
 import assert from 'node:assert';
-import { ALLOWED, CVT_READS, Sentra, messages, makerCodes } from './sentra.js';
+import { ALLOWED, SWEEP_ALLOWED, CVT_READS, Sentra, messages, makerCodes } from './sentra.js';
 import { SimPort } from './sim.js';
 import { UsbPort } from './usb.js';
 import { Listener, RAW_ALLOWED, sync } from './listen.js';
@@ -14,7 +14,7 @@ const run = async (kind, what = 'check', port = new SimPort(kind)) => {
   const log = [], car = new Sentra(port, { idleMs: 300, waitMs: 20000, quietMs: 300, record: l => log.push(JSON.parse(l)) }); let text;
   if (what === 'drive') setTimeout(() => { car.stopped = true; }, 1500);
   try { text = (await car[what]()).flatMap(p => [p.title, ...p.lines.map(l => l.text)]).join('\n'); } catch (e) { text = 'ERROR ' + e.message; }
-  await car.finish(); if (port.sent) assert(port.sent.every(c => ALLOWED.test(c))); return { text, log, port };
+  await car.finish(); if (port.sent) assert(port.sent.every(c => ALLOWED.test(c) || what === 'sweep' && SWEEP_ALLOWED.test(c))); return { text, log, port };
 };
 const want = { healthy: ['None found.', 'All finished.', 'Fuel correction +3.9%, normal', 'Charging 14.0 V, normal', '5090 miles', 'Fluid temperature (110C): 158 °F'], judder: ['P17F1: confirmed, transmission', 'judder list'], noread: ['would not share its own code list', 'did not share extra data'], honda: ['ERROR This car answers like the Honda'], off: ['ERROR The cable works but the car is not answering'], unplug: ['ERROR unplugged'] };
 await Promise.all(Object.entries(want).map(async ([k, texts]) => { const { text, port } = await run(k); for (const t of texts) assert(text.includes(t), `${k}: ${t}\n${text}`); assert(!text.includes('P0710')); if (k !== 'unplug') assert.equal(port.sent.at(-1), 'ATD'); }));
@@ -40,4 +40,13 @@ for (const kind of ['healthy', 'full']) {
   assert.equal(r.l.ids.size, 4); assert(r.l.messages > 100); assert.equal(r.l.overflows > 1, kind === 'full'); assert(r.state.hearing);
 }
 const none = await listen('off'); assert.equal(none.l.messages, 0); assert(none.report[0].lines[1].bad); assert(none.port.sent.filter(c => c === 'STM').length > 1, 'restarts after silence');
+// parked sweep: reads only, finds the extra computer, skips services a computer refuses, stops if the car moves
+for (const c of ['04', '14FFFFFF', '1003', '10C0', '1101', '2701', '2EF190', '2F0101', '3101FF00', '3B01', '3E00', '222010', '222012', '23000000', 'ATSHDBEFF1', 'ATSH760', 'ATCRA7', '2101\r04', '22F190 ', '1904']) assert(!SWEEP_ALLOWED.test(c) || /\s/.test(c), c);
+await assert.rejects(new Sentra(new SimPort('healthy')).ask('22F190'), /Blocked/, 'sweep reads are off outside the sweep');
+const sweep = await run('noread', 'sweep'), asked = sweep.log.filter(x => !/^(AT|ST)/.test(x.cmd));
+assert(asked.every(x => ALLOWED.test(x.cmd) || SWEEP_ALLOWED.test(x.cmd))); assert(sweep.text.includes('address 743: 2 answers'), sweep.text);
+assert(asked.some(x => x.to === '743' && x.cmd === '220E01' && x.raw.includes('763 21')), 'long answers arrive whole');
+assert.equal(asked.filter(x => x.to === '7E1' && x.cmd.startsWith('21')).length, 1, 'a refused service is asked once');
+assert(!asked.some(x => /^(04|08|1[014]|2[3-9A-F]|3)/.test(x.cmd)));
+const moved = await run('moving', 'sweep', Object.assign(new SimPort('moving'), { delay: 3 })); assert(/moving/.test(moved.text), moved.text); assert(moved.log.at(-1).cmd === 'ATD');
 console.log('all phone tests ok'); process.exit(0);

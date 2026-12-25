@@ -31,11 +31,13 @@ export class SimPort {
   }
   reply(c) {
     if (c.startsWith('ATSH')) { this.header = c.slice(4); return ['OK']; }
+    if (c.startsWith('ATCRA')) { this.filter = c.slice(5); return ['OK']; } if (c === 'ATCF700') { this.filter = '7XX'; return ['OK']; }
     if (c === 'ATD') { this.header = '7DF'; return ['OK']; }
     if (c === 'ATI') return ['ELM327 v1.4b']; if (c === 'STI') return ['STN2232 v5.0.0']; if (c === 'ATRV') return ['12.3V']; if (/^(AT|ST)/.test(c)) return ['OK'];
     if (this.kind === 'off') return ['SEARCHING...', 'UNABLE TO CONNECT'];
     if (this.kind === 'honda') return ['18 DA F1 11 06 41 00 BE 3F A8 13'];
     const d = c.match(/../g).map(x => parseInt(x, 16)), out = [];
+    if (!/^7(DF|E0|E1)$/.test(this.header)) return this.header === '743' && (this.filter === '763' || this.filter === '7XX') ? frames('763', this.meter(d)) : ['NO DATA'];
     if (this.header !== '7E0') { const a = this.cvt(c, d); if (a) out.push(...frames('7E9', a)); }
     if (this.header !== '7E1') { const a = this.engine(d); if (a) out.push(...frames('7E8', a)); }
     return out.length ? out : ['NO DATA'];
@@ -48,9 +50,11 @@ export class SimPort {
     if (c === '22110C') return [0x62, 0x11, 0x0C, 110];
     return [0x7F, d[0], 0x12];
   }
+  // A made-up dashboard computer that shares two long values and refuses the rest
+  meter([s, p, q]) { return s === 0x22 && p === 0x0E && q < 2 ? [0x62, p, q, 1, 2, 3, 4, 5, 6, 7, 8] : [0x7F, s, s === 0x22 ? 0x31 : 0x11]; }
   engine([s, p]) {
     if ([3, 7, 10].includes(s)) return [s + 0x40, 0];
-    if (s === 1) { if (p % 32 === 0) return p <= 0x40 ? [0x41, p, ...bitmap(p)] : null; if (p === 12 && ++this.rpm < 3) return [0x41, 12, 0, 0]; return LIVE[p] ? [0x41, p, ...LIVE[p]] : null; }
+    if (s === 1) { if (p % 32 === 0) return p <= 0x40 ? [0x41, p, ...bitmap(p)] : null; if (p === 12 && ++this.rpm < 3) return [0x41, 12, 0, 0]; return p === 13 && this.kind === 'moving' && this.sent.length > 200 ? [0x41, 13, 9] : LIVE[p] ? [0x41, p, ...LIVE[p]] : null; }
     if (s === 2) return p === 0 ? [0x42, 0, 0, 0x40, 0, 0, 0] : p === 2 ? [0x42, 2, 0, 0, 0] : null;
     if (s === 9) return p === 0 ? [0x49, 0, 0x40, 0, 0, 0] : p === 2 ? [0x49, 2, 1, ...[...'3N1SIMULATED00000'].map(x => x.charCodeAt())] : null;
     if (s === 6) return p === 0 ? [0x46, 0, 0x80, 0, 0, 0] : p === 1 ? [0x46, 1, 0x81, 0x0B, 0, 100, 0, 0, 0, 200] : null;
