@@ -3,6 +3,14 @@
 // sessions (10), resets (11), security access (27) or writing (2E, 3B, 34-37), and nothing Honda-only.
 export const ALLOWED = /^(AT(D|I|E0|L0|S1|H1|M0|AL|CAF1|SP0|RV|DP)|STI|ATSH(7DF|7E0|7E1)|01[0-9A-F]{2}|02[0-9A-F]{2}00|03|07|0A|06[0-9A-F]{2}|09[0-9A-F]{2}|1902FF|17FF00|1800FF00|21(01|03|10|30)|2211(0[1-3A-F]|10))$/;
 const allowed = c => ALLOWED.test(c) && !/\s/.test(c);
+// The parked "read everything" sweep. 740, 707, 723 and 758 are published by OBDb for sibling Nissans; the rest are usual Nissan
+// addresses that nobody has confirmed on a 2018 Sentra. Each gets one plain read, and only the ones that answer get more.
+export const OTHERS = ['740', '742', '743', '744', '745', '746', '747', '752', '707', '723', '758'];
+// Pages of 256 Nissan values to try with service 22. Page 20 stays out: it is where the Honda keeps its hybrid data.
+const PAGES = ['F1', '11', '12', '10', '13', '00', '01', '02', '03', '04', '05', '0E'], AT = `7DF|7E[0-7]|${OTHERS.join('|')}`;
+// Used only while sweep() runs. Still reads only: 19 lists codes, 21 and 22 read one value. No sessions, tests, clearing or writing.
+export const SWEEP_ALLOWED = new RegExp(`^(ATSH(${AT})|ATFCSH(${AT})|ATFCSD300000|ATFCSM[01]|ATCF700|ATCM700|ATCRA(7[0-9A-F]{2})?|1901FF|1903|190A|21[0-9A-F]{2}|22(${PAGES.join('|')})[0-9A-F]{2})$`);
+const sweepable = c => SWEEP_ALLOWED.test(c) && !/\s/.test(c);
 export const CVT_READS = ['2101', '2103', '2110', '2130', '221103', '22110A', '22110B', '22110C', '22110D', '22110E'];
 // Codes Nissan bulletin NTB20-035 ties to CVT judder on the 2018-2019 Sentra 1.8
 const JUDDER = new Set('P0746 P0846 P0868 P0965 P17F0 P17F1 P17F2 P17F3 P17F4 P2857 P2858 P2859 P285A'.split(' '));
@@ -65,10 +73,10 @@ export function monitors(d) {
 
 export class Sentra {
   constructor(port, { say = () => {}, live = () => {}, record = () => {}, idleMs = 60000, waitMs = 300000, quietMs = 60000 } = {}) {
-    Object.assign(this, { port, say, onLive: live, onRecord: record, idleMs, waitMs, quietMs, header: null, stopped: false, answers: {}, now: {} });
+    Object.assign(this, { port, say, onLive: live, onRecord: record, idleMs, waitMs, quietMs, header: null, sweeping: false, stopped: false, answers: {}, now: {} });
   }
   async ask(cmd, timeout = 1500) {
-    if (!allowed(cmd)) throw new Error('Blocked, not on the read-only list: ' + cmd);
+    if (!allowed(cmd) && !(this.sweeping && sweepable(cmd))) throw new Error('Blocked, not on the read-only list: ' + cmd);
     const t = new Date(); this.port.clear(); await this.port.write(cmd + '\r');
     const raw = (await this.port.until('>', timeout)).replace(/[\0>]/g, '').trim();
     this.onRecord(JSON.stringify({ t: t.toISOString(), to: this.header, cmd, raw }) + '\n');
@@ -174,6 +182,61 @@ export class Sentra {
     }
     const say = (p, v) => PIDS[p][2] === 'C' ? far(v) + ' °F' : PIDS[p][2] === 'km/h' ? miles(v) + ' mph' : `${+v.toFixed(1)} ${PIDS[p][2]}`.trim();
     return [{ title: 'Lowest and highest on this drive', lines: Object.entries(range).map(([p, [a, b]]) => ({ text: `${PIDS[p][0]}: ${say(p, a)} to ${say(p, b)}`, bad: false })) }];
+  }
+  // Every value the car's computers will share with plain reads. Parked only: it stops unless the car itself keeps saying 0 mph.
+  async sweep() {
+    const r = [], part = title => { const p = { title, lines: [] }; r.push(p); return (text, bad = false) => p.lines.push({ text, bad }); };
+    this.say('Connecting to the car.'); await this.connect(); this.sweeping = true;
+    try {
+      await this.parked();
+      let note = part('Standard values');
+      for (const [mode, name] of [['01', 'live values'], ['06', 'on-board tests'], ['09', 'vehicle information']]) {
+        this.say(`Reading ${name}. Stay parked.`); const count = {};
+        for (const p of await this.supported(mode)) { await this.parked(); for (const ecu of Object.keys(await this.get(mode + hex(p), '7DF', 5000))) count[ecu] = (count[ecu] || 0) + 1; }
+        for (const [ecu, n] of Object.entries(count)) note(`${WHO[ecu] || ecu}: ${n} ${name}`);
+      }
+      for (const c of ['03', '07', '0A']) await this.get(c, '7DF', 5000);
+      // Who else is there? One plain read each. Any answer counts, even a refusal.
+      const found = []; note = part('Computers that answered');
+      for (let i = 0; i < 8 + OTHERS.length; i++) {
+        const h = i < 8 ? hex(0x7E0 + i) : OTHERS[i - 8]; this.say(`Looking for other computers, ${i + 1} of ${8 + OTHERS.length}. Stay parked.`); await this.parked();
+        await this.ask('ATCM700'); await this.ask('ATCF700'); await this.to(h);
+        const hit = Object.entries(messages(await this.ask('22F100'))).find(([, d]) => d[0] === 0x7F && d[1] === 0x22 || d[0] === 0x62 && d[1] === 0xF1 && d[2] === 0);
+        await this.ask('ATCRA'); if (hit) { found.push([h, hit[0]]); note(`${WHO[hit[0]] || 'address ' + h}`); }
+      }
+      if (!found.length) note('None beyond the standard answers.');
+      note = part('Nissan values');
+      for (const [h, from] of found) {
+        const name = WHO[from] || 'address ' + h; let got = 0, session = false;
+        const enter = async () => { await this.to(h); for (const c of ['ATCRA' + from, 'ATFCSH' + h, 'ATFCSD300000', 'ATFCSM1']) await this.ask(c); };
+        const leave = async () => { await this.ask('ATFCSM0'); await this.ask('ATCRA'); };
+        const lists = [['1902FF', '1901FF', '1903', '190A'], ['17FF00', '1800FF00'], Array.from({ length: 256 }, (_, i) => '21' + hex(i)), ...PAGES.map(p => Array.from({ length: 256 }, (_, i) => '22' + p + hex(i)))], dead = new Set();
+        let checked = Date.now(); await enter();
+        for (const list of lists) {
+          let silent = 0;
+          for (const [i, cmd] of list.entries()) {
+            const service = cmd.slice(0, 2); if (dead.has(service)) continue;
+            if (Date.now() - checked > 2000) { await leave(); await this.parked(); await enter(); checked = Date.now(); this.say(`Reading ${name}, ${got} values so far. Stay parked.`); }
+            if (this.stopped) throw new Stop('Stopped. What was read so far is saved.');
+            const d = messages(await this.ask(cmd))[from];
+            if (!d) { if (++silent >= 5) break; continue; }
+            silent = 0;
+            if (d[0] === parseInt(service, 16) + 0x40) got++;
+            else if (d[0] === 0x7F && [0x11, 0x7F].includes(d[2])) { dead.add(service); if (d[2] === 0x7F) session = true; }   // refuses this kind of read altogether
+          }
+        }
+        await leave(); note(`${name}: ${got} answers${session ? '. Some reads need a special diagnostic session, which this page never opens' : ''}`);
+      }
+      return r;
+    } finally { try { await this.ask('ATFCSM0'); await this.ask('ATCRA'); } catch { /* cable already gone */ } this.sweeping = false; }
+  }
+  async parked() {
+    if (this.stopped) throw new Stop('Stopped. What was read so far is saved.');
+    if (Date.now() - (this.zeroAt || 0) < 1500) return;
+    let v = null; for (let i = 0; i < 3 && v === null; i++) v = await this.value(0x0D);
+    if (v === null) throw new Stop('The car stopped reporting its speed, so I stopped. What was read so far is saved.');
+    if (v > 0) throw new Stop('The car is moving, so I stopped. Only run this while parked. What was read so far is saved.');
+    this.zeroAt = Date.now();
   }
   async finish() { try { await this.ask('ATD', 2000); } catch { /* cable already gone */ } }   // leave no Nissan settings for the CR-Z page
 }
