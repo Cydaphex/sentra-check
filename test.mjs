@@ -57,4 +57,9 @@ assert.equal(v.rpm, 1000); assert.equal(v.mph.toFixed(1), '39.8'); assert.equal(
 assert.deepEqual(v.doors, ['driver']); assert(Math.abs(v.g) < .001); assert.equal(v.coolant, 185); assert.equal(v.ratio, .5); assert.equal(v.slip, 200); assert.deepEqual(v.tires, [33, 33, 25, 32.75]); assert.equal(v.pedal, null);
 assert(Object.values(decode(seen({ 180: '1F40000000000000', 284: '32' }), 9000)).every(x => x === null), 'old or short messages show nothing');
 const trip = new Trip(); for (let t = 1; t <= 3600e3 / 100; t++) trip.add({ mph: 30, rpm: 900 }, t * 100); assert.equal(trip.miles.toFixed(1), '30.0'); assert.equal(trip.topRpm, 900);
+// a page that was off the screen says how much it missed, and never joins the pieces on either side
+{ const port = new SimPort('healthy'), real = Date.now; let skew = 0, text = '', state; Date.now = () => real() + skew; await sync(port);
+  const l = new Listener(port, { record: t => { text += t; }, heard: h => { state = h; } }); setTimeout(() => { skew = 60000; }, 500); setTimeout(() => { l.stopped = true; }, 1000);
+  const report = await l.listen(); Date.now = real; await l.finish(); await port.close();
+  assert(state.missed > 59000 && state.missed < 62000 && /# missed 60\d{3} ms/.test(text) && report[0].lines.some(x => x.bad && /1 min 0 s/.test(x.text)), JSON.stringify(report)); }
 console.log('all phone tests ok'); process.exit(0);

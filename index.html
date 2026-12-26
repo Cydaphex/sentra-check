@@ -39,7 +39,7 @@ body.dash{max-width:1180px}body.dash>.about{display:none}body.dash{gap:10px}body
 <section id="start">
 <button id="b-check">Run the parked check</button><p class="dim">Ignition on, engine off. About five minutes, and it tells you when to start the engine.</p>
 <button id="b-drive">Record a drive</button><p class="dim">Start it while parked with the engine running. Don't use the phone while driving.</p>
-<button id="b-listen">Record everything</button><p class="dim">Shows a live dashboard and saves every message the car sends by itself. It asks the car nothing. Start it while parked with the ignition on. You can leave it running for a drive. Keep this page open and the screen on.</p>
+<button id="b-listen">Record everything</button><p class="dim">Shows a live dashboard and saves every message the car sends by itself. It asks the car nothing. Start it while parked with the ignition on. You can leave it running for a drive. Keep this page on the screen the whole time. If you switch apps or lock the phone, it stops saving.</p>
 <button id="b-sweep">Read everything, parked</button><p class="dim">Asks every computer it can find for every value it will share. Engine running, in Park, outdoors. Allow up to half an hour. It stops if the car moves.</p>
 </section>
 <dl id="live" hidden></dl>
@@ -62,7 +62,7 @@ body.dash{max-width:1180px}body.dash>.about{display:none}body.dash{gap:10px}body
 <section id="saved" hidden><h2>Saved on this phone</h2><ul></ul></section>
 <p class="dim about">This page only reads from the car. It can't clear codes or change anything. Results stay on this phone until you share them, and shared files include the car's VIN.</p>
 <script type="module">
-import{Sentra,Stop}from"./sentra.js";import{connect}from"./usb.js";import{Listener,sync}from"./listen.js";import{decode,Trip}from"./live.js";
+import{Sentra,Stop}from"./sentra.js";import{connect}from"./usb.js";import{Listener,sync,clock}from"./listen.js";import{decode,Trip}from"./live.js";
 const $=id=>document.getElementById(id),el=(t,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;return e};
 const practice=new URLSearchParams(location.search).get('practice');$('practice').hidden=!practice;
 const say=(t,err)=>{$('say').textContent=t;$('say').className=err?'err':''};
@@ -72,7 +72,7 @@ const live=now=>{for(const[p,,f]of SHOW)if(p in now)$('v'+p).textContent=f(now[p
 const HEARD=[['time','Time'],['messages','Messages'],['ids','Kinds'],['overflows','Fell behind']];
 $('heard').replaceChildren(...HEARD.map(([k,n])=>{const d=el('div');d.append(el('dt',n),Object.assign(el('dd','–'),{id:'h-'+k}));return d}));
 const heard=h=>{const t=Math.floor(h.seconds);$('h-time').textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0');for(const k of['messages','ids','overflows'])$('h-'+k).textContent=h[k].toLocaleString();
-  draw(decode(h.latest));const m=$('stop').disabled?'':h.hearing?'Recording. Tap Stop when you are parked and done.':'Nothing heard. Turn the ignition on.';if(m&&m!==$('say').textContent)say(m)};
+  draw(decode(h.latest));const m=$('stop').disabled?'':h.hearing?h.missed?`Recording again. ${clock(h.missed)} was missed while this page was off the screen.`:'Recording. Keep this page on the screen. Tap Stop when parked.':'Nothing heard. Turn the ignition on.';if(m&&m!==$('say').textContent)say(m,h.missed>0&&h.hearing)};
 // The live dashboard, drawn from the same messages that are being saved
 const pt=(a,r)=>[200+r*Math.cos(a*Math.PI/180),180+r*Math.sin(a*Math.PI/180)],arc=f=>{const e=135+270*Math.max(.001,Math.min(1,f)),[x,y]=pt(135,154),[u,v]=pt(e,154);return`M${x} ${y}A154 154 0 ${e>315?1:0} 1 ${u} ${v}`};
 $('track').setAttribute('d',arc(1));for(let k=0;k<8;k++){const[x,y]=pt(135+270*k/7,122),t=document.createElementNS('http://www.w3.org/2000/svg','text');for(const[n,z]of Object.entries({x,y:y+7,'font-size':18,style:'fill:var(--dim)'}))t.setAttribute(n,z);t.textContent=k;$('ticks').append(t)}
