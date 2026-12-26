@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { ALLOWED, SWEEP_ALLOWED, CVT_READS, Sentra, messages, makerCodes } from './sentra.js';
 import { SimPort } from './sim.js';
 import { UsbPort } from './usb.js';
+import { decode, Trip } from './live.js';
 import { Listener, RAW_ALLOWED, sync } from './listen.js';
 for (const c of ['04', '14FFFFFF', '0801', '2F0101', '31010203', '2701', '1101', '1003', '10C0', '1081', '2EF190', '3B01', 'ATZ', 'ATPP2CSV81', 'ATMA', 'ATSP7', 'ATSHDBEFF1', 'ATSHDA11F1', '222010', '222012', '221201', '0100;04', '03\r04', ' 04']) assert(!ALLOWED.test(c), c);
 for (const c of ['0100', '03', '020200', '1902FF', '17FF00', 'ATSH7E1', 'ATD', ...CVT_READS]) assert(ALLOWED.test(c), c);
@@ -36,8 +37,8 @@ const listen = async (kind, ms = 1500) => {
 };
 for (const kind of ['healthy', 'full']) {
   const r = await listen(kind), rows = r.text.trim().split('\n');
-  for (const x of rows) assert(/^(# start .*|#T \d+|180[0-9A-F]{16}|284[0-9A-F]{16}|551[0-9A-F]{16}|6E2[0-9A-F]{6}|BUFFER FULL|STOPPED)$/.test(x), 'cut message: ' + x);
-  assert.equal(r.l.ids.size, 4); assert(r.l.messages > 100); assert.equal(r.l.overflows > 1, kind === 'full'); assert(r.state.hearing);
+  for (const x of rows) assert(/^(# start .*|#T \d+|(180|284|239|292|176|354|60D|280|5C5|551)[0-9A-F]{16}|385[0-9A-F]{14}|002[0-9A-F]{10}|421[0-9A-F]{6}|BUFFER FULL|STOPPED)$/.test(x), 'cut message: ' + x);
+  assert.equal(r.l.ids.size, 13); assert(r.l.messages > 100); assert.equal(r.l.overflows > 1, kind === 'full'); assert(r.state.hearing);
 }
 const none = await listen('off'); assert.equal(none.l.messages, 0); assert(none.report[0].lines[1].bad); assert(none.port.sent.filter(c => c === 'STM').length > 1, 'restarts after silence');
 // parked sweep: reads only, finds the extra computer, skips services a computer refuses, stops if the car moves
@@ -49,4 +50,11 @@ assert(asked.some(x => x.to === '743' && x.cmd === '220E01' && x.raw.includes('7
 assert.equal(asked.filter(x => x.to === '7E1' && x.cmd.startsWith('21')).length, 1, 'a refused service is asked once');
 assert(!asked.some(x => /^(04|08|1[014]|2[3-9A-F]|3)/.test(x.cmd)));
 const moved = await run('moving', 'sweep', Object.assign(new SimPort('moving'), { delay: 3 })); assert(/moving/.test(moved.text), moved.text); assert(moved.log.at(-1).cmd === 'ATD');
+// dashboard decoding, with made-up messages
+const seen = o => new Map(Object.entries(o).map(([id, hex]) => [id, { line: id + hex, t: 1000 }]));
+const v = decode(seen({ 180: '1F40000000000000', 284: '3200320019000000', '002': '6AFF000700', 421: '200000', '60D': '0826000000000000', 280: '0300000000000000', '5C5': '4400000000000000', 354: '0000000000001400', 292: '80E8000000000000', 551: '7D00000000000000', 176: '0640032000000000', 385: '000384846483F0' }), 1500);
+assert.equal(v.rpm, 1000); assert.equal(v.mph.toFixed(1), '39.8'); assert.equal(v.gear, 'D'); assert.equal(v.steer, 15); assert(v.left && !v.right && v.brake && v.parking && !v.belt);
+assert.deepEqual(v.doors, ['driver']); assert(Math.abs(v.g) < .001); assert.equal(v.coolant, 185); assert.equal(v.ratio, .5); assert.equal(v.slip, 200); assert.deepEqual(v.tires, [33, 33, 25, 32.75]); assert.equal(v.pedal, null);
+assert(Object.values(decode(seen({ 180: '1F40000000000000', 284: '32' }), 9000)).every(x => x === null), 'old or short messages show nothing');
+const trip = new Trip(); for (let t = 1; t <= 3600e3 / 100; t++) trip.add({ mph: 30, rpm: 900 }, t * 100); assert.equal(trip.miles.toFixed(1), '30.0'); assert.equal(trip.topRpm, 900);
 console.log('all phone tests ok'); process.exit(0);
