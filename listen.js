@@ -19,7 +19,7 @@ export async function sync(port) {
 
 export class Listener {
   constructor(port, { say = () => {}, heard = () => {}, record = () => {}, quietMs = 10000 } = {}) {
-    Object.assign(this, { port, say, onHeard: heard, onRecord: record, quietMs, stopped: false, fast: false, part: '', messages: 0, ids: new Set(), overflows: 0 });
+    Object.assign(this, { port, say, onHeard: heard, onRecord: record, quietMs, stopped: false, fast: false, part: '', messages: 0, ids: new Set(), latest: new Map(), overflows: 0 });
   }
   async send(cmd) {
     if (!RAW_ALLOWED.test(cmd)) throw new Error('Blocked, not on the listening list: ' + cmd);
@@ -28,13 +28,13 @@ export class Listener {
   async set(cmd) { await this.send(cmd); return this.port.until('>', 1500); }
   // Whole lines only, so a time mark never lands inside a message. Returns true when the adapter has stopped and shows its prompt.
   take(text) {
-    const lines = (this.part + text).replace(/\0/g, '').split(/[\r\n]+/), prompt = lines.at(-1).includes('>');
+    const now = Date.now(), lines = (this.part + text).replace(/\0/g, '').split(/[\r\n]+/), prompt = lines.at(-1).includes('>');
     this.part = prompt ? '' : lines.pop();
     let out = '';
     for (const l of lines) {
       const line = l.replaceAll('>', '').trim(); if (!line) continue;
       out += line + '\n';
-      if (/^[0-9A-F]{3,}$/.test(line)) { this.messages++; this.ids.add(line.slice(0, line.length % 2 ? 3 : 8)); }   // 11-bit ids are 3 digits, 29-bit are 8
+      if (/^[0-9A-F]{3,}$/.test(line)) { const id = line.slice(0, line.length % 2 ? 3 : 8); this.messages++; this.ids.add(id); this.latest.set(id, { line, t: now }); }   // 11-bit ids are 3 digits, 29-bit are 8
       else if (line.includes('BUFFER FULL')) this.overflows++;
     }
     if (out) this.onRecord(out);
@@ -55,7 +55,7 @@ export class Listener {
       if (idle) await p.write('STM\r');   // stopped by an overflow or a bus error: carry on listening
       else if (now - Math.max(heard, poked) > this.quietMs) { poked = now; await p.write('\r'); }   // silent: make the adapter show its prompt, which restarts listening
       this.onRecord(`#T ${now - t0}\n`);
-      this.onHeard({ seconds: (now - t0) / 1000, messages: this.messages, ids: this.ids.size, overflows: this.overflows, hearing: now - heard < 2000 });
+      this.onHeard({ seconds: (now - t0) / 1000, messages: this.messages, ids: this.ids.size, overflows: this.overflows, hearing: now - heard < 2000, latest: this.latest });
     }
     const secs = Math.round((Date.now() - t0) / 1000), lines = [{ text: `${this.messages.toLocaleString('en-US')} messages of ${this.ids.size} different kinds in ${Math.floor(secs / 60)} min ${secs % 60} s` }];
     if (!this.messages) lines.push({ text: 'The car sent nothing on its own. If the ignition was on, this port may only pass answers to questions.', bad: true });

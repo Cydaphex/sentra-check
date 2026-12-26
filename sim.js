@@ -19,13 +19,22 @@ export class SimPort {
     if (c === 'STM') return this.broadcast();
     this.text = this.reply(c).join('\r') + '\r\r>';
   }
+  // One moment of a made-up drive, n hundredths of a second in: pull away, cruise with a lane change, slow down
+  drive(n) {
+    const t = n / 100 % 40, w = x => { const v = Math.round(x) & 65535; return [v >> 8, v & 255]; };
+    const kmh = t < 3 ? 0 : t < 13 ? (t - 3) * 6 : t < 28 ? 60 : Math.max(0, 60 - (t - 28) * 6), pull = t > 3 && t < 13, slow = t > 28 && t < 39, out = kmh * 33.7;
+    const input = kmh < 4 ? 0 : Math.max(pull ? 1900 : 1150, out * .6), rpm = kmh < 4 ? 700 : input + 8, turn = t > 18 && t < 22 ? 30 * Math.sin((t - 18) * Math.PI / 2) : 0, st = w(-turn * 10);
+    return [['180', [...w(rpm * 8), 0, 0, 0, 0, 0, 0]], ['284', [...w(kmh * 200), ...w(kmh * 200), ...w(kmh * 100), n & 255, 0]], ['002', [st[1], st[0], 0, 7, n & 15]], ['239', [pull ? 90 : slow || !kmh ? 0 : 35, 0, 0, 0, 0, 0, 0, 0]],
+      ['292', [...w((16.5 + (pull ? 1.7 : slow ? -1.7 : 0)) / .0005), 0, 0, 0, 0, 0, 0]], ['176', [...w(out), ...w(input), 0, 0, 0, 0]], ['354', [0, 0, 0, 0, 0, 0, slow || t < 3 ? 0x14 : 4, 0]], ['421', [32, 0, 0]],
+      ['60D', [0, 6 | (t > 17 && t < 20 && t * 1.5 % 1 < .5 ? 32 : 0), 0, 0, 0, 0, 0, 0]], ['280', [1, 0, 0, 0, 0, 0, 0, 0]], ['5C5', [64, 0, 0, 0, 0, 0, 0, 0]], ['551', [125, 0, 0, 0, 0, 0, 0, 0]], ['385', [0, 0, 132, 132, 100, 131, 240]]];
+  }
   // Made-up broadcasts, delivered in pieces that cut messages in half the way USB does
   broadcast() {
     let n = 0; this.queue = '';
     this.timer = setInterval(() => {
       if (this.kind === 'off') return;
-      for (const [id, len] of [['180', 8], ['284', 8], ['551', 8], ['6E2', 3]]) this.queue += id + hx(Array.from({ length: len }, (_, i) => (n * 7 + i) & 255)).replaceAll(' ', '') + '\r';
-      const cut = this.queue.length - n % 11; this.text += this.queue.slice(0, cut); this.queue = this.queue.slice(cut); this.made = ++n * 4;
+      for (const [id, bytes] of this.drive(n)) this.queue += id + hx(bytes).replaceAll(' ', '') + '\r';
+      const cut = this.queue.length - n % 11; this.text += this.queue.slice(0, cut); this.queue = this.queue.slice(cut); n++;
       if (this.kind === 'full' && n % 20 === 0) { clearInterval(this.timer); this.timer = null; this.text += this.queue + 'BUFFER FULL\r\r>'; }
     }, 10);
   }

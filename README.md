@@ -4,6 +4,8 @@ A read-only check and drive recorder for a 2018 Nissan Sentra, through an OBDLin
 (USB-C OTG adapter needed) or a computer. Open the page in Chrome.
 
 - `sentra.js` refuses any command that is not on its short list of reads.
+- `live.js` turns those broadcasts into the live dashboard shown while "Record everything" runs. Readings without a published layout
+  are labelled as unconfirmed.
 - `listen.js` is the "Record everything" mode. It sends the car nothing and saves every message the car broadcasts, one per line
   (id then data, in hex), with `#T` lines giving milliseconds since the start.
 - "Read everything, parked" (`sweep` in `sentra.js`) asks each computer that answers for its standard values and for ranges of Nissan
@@ -15,4 +17,4 @@ A read-only check and drive recorder for a 2018 Nissan Sentra, through an OBDLin
 Don't use it while driving. Test with `node test.mjs`.
 
 The transmission data layouts are adapted from [OBDb](https://github.com/OBDb) (Nissan Versa, Rogue and Kicks),
-licensed CC BY-SA 4.0. They are not confirmed on a 2018 Sentra.
+licensed CC BY-SA 4.0. Broadcast ids are cross-checked with [opendbc](https://github.com/commaai/opendbc) (MIT). They are not confirmed on a 2018 Sentra.
